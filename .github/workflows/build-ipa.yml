@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   schedule:
     # Watchdog: every 30 min, re-run the build if GitHub never gave it a
-    # runner (arm64 Mac capacity shortage, Dec 2026). Max 4 attempts.
+    # runner (arm64 Mac capacity shortage, Dec 2026). Max 20 attempts.
     - cron: "*/30 * * * *"
   push:
     branches: [main]
@@ -39,7 +39,7 @@ jobs:
           status=$(echo "$run" | jq -r .status); concl=$(echo "$run" | jq -r .conclusion)
           echo "run=$id attempt=$attempt status=$status conclusion=$concl"
           [ "$status" = "completed" ] || exit 0
-          [ "$attempt" -lt 4 ] || { echo "attempt limit reached"; exit 0; }
+          [ "$attempt" -lt 20 ] || { echo "attempt limit reached"; exit 0; }
           job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --jq '.jobs[0].id')
           ann=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '[.[].message] | join(" ")')
           echo "annotations: $ann"
