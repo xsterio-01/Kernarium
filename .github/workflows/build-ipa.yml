@@ -1,0 +1,113 @@
+# APK Player - Milestone 0 build (fork of Andarium/Kernarium, GPL-2.0-or-later)
+# Paste this whole file into: .github/workflows/build-ipa.yml
+# Working name "APK Player" (not yet confirmed by user).
+name: Build APK Player IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-player-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Xcode 27 exists ONLY on this runner label (macos-26 stops at Xcode 26.6).
+    # Public repo = free. Standard runner: M1, 3 cores, 7 GB RAM, ~14 GB disk.
+    runs-on: xcode-27
+    timeout-minutes: 350
+    steps:
+      - name: Checkout (full tree, shallow)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /Applications/Xcode_27.0.app /Applications/Xcode_27.1.app \
+            /Applications/Xcode_27.3*.app ~/Library/Developer/CoreSimulator || true
+          df -h /
+
+      - name: Select Xcode 27.2 and show versions
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          cmake --version || brew install cmake ninja
+          ninja --version || brew install ninja
+          python3 --version
+
+      - name: Cache dependency prefixes
+        uses: actions/cache@v4
+        with:
+          path: .build/dependencies
+          key: deps-${{ hashFiles('dependencies/manifest.tsv', 'dependencies/series.tsv') }}
+          restore-keys: deps-
+
+      - name: Prepare and build iOS dependencies (network step)
+        run: |
+          dependencies/prepare.sh --product apple-gpu-vulkan-experiment
+          dependencies/prepare.sh --product ios-network
+          dependencies/build-apple-gpu.sh --platform ios
+          dependencies/build-ios-network.sh --platform ios
+
+      - name: Download accepted prebuilt artifacts (upstream release andarium-1.4)
+        run: |
+          mkdir -p .build/kernel/artifacts /tmp/prebuilt
+          cd /tmp/prebuilt
+          base=https://github.com/imxieyi/Kernarium/releases/download/andarium-1.4
+          curl -fL -o kernel.tar.gz "$base/android-6.18-arm64-4k-20261223-kcrc3-android-arm64.tar.gz"
+          curl -fL -o system.tar.gz "$base/lineage24-mainline6.18-4k-20261224-los24-r44.tar.gz"
+          curl -fL -o aot.tar.gz "$base/lineage24-mainline6.18-4k-20261224-los24-r44-aot.tar.gz"
+          tar -xzf kernel.tar.gz -C "$GITHUB_WORKSPACE/.build/kernel/artifacts"
+          tar -xzf system.tar.gz
+          tar -xzf aot.tar.gz
+          ls -la
+
+      - name: Install accepted Android release
+        run: |
+          android/lineage-24/tools/install-release.py \
+            --source /tmp/prebuilt/lineage24-mainline6.18-4k-20261224-los24-r44 \
+            --aot-artifact /tmp/prebuilt/lineage24-mainline6.18-4k-20261224-los24-r44-aot
+
+      - name: Package Android runtime frameworks (compiles C++ runtime)
+        run: Kernarium/scripts/package-ios-frameworks.sh --runtimes android
+
+      - name: Stage system image
+        run: Andarium/scripts/stage-system-image.py
+
+      - name: Build app (unsigned, sideload re-signs it)
+        run: |
+          xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build/derived \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA with entitlements
+        run: |
+          app=$(find .build/derived -name "*.app" -path "*Release-iphoneos*" | head -1)
+          echo "APP=$app"
+          test -n "$app"
+          codesign --force --sign - \
+            --entitlements Andarium/Config/Andarium.entitlements "$app" || true
+          mkdir -p /tmp/Payload
+          cp -R "$app" /tmp/Payload/
+          cd /tmp && zip -qry "$GITHUB_WORKSPACE/APK-Player.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/APK-Player.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-player-ipa
+          path: APK-Player.ipa
+          retention-days: 3
+          compression-level: 0
