@@ -16,13 +16,42 @@ workflows:
       cache_paths:
         - $CM_BUILD_DIR/.build/dependencies
     scripts:
-      - name: Show versions and disk
+      # Build 1 (2026-12-29) failed here: "required build tool is
+      # unavailable: meson". dependencies/README.md "Host prerequisites"
+      # plus find_tool checks in build-apple-gpu.sh / build-ios-network.sh
+      # / package-ios-frameworks.sh need: cmake, ninja, meson, pkg-config,
+      # gmake, autoreconf (autoconf+automake), bison, flex, rsync, git,
+      # python3 with mako/packaging/yaml, gettext, GNU libtool, gperf,
+      # groff; xcrun/otool/plutil/install_name_tool come with Xcode.
+      - name: Install build tools and show versions
         script: |
           df -h /
           xcodebuild -version
-          cmake --version || brew install cmake ninja
-          ninja --version || brew install ninja
+          brew install cmake ninja meson pkg-config autoconf automake \
+            libtool gettext gperf groff make bison flex
+          # gettext/libtool/bison/flex are keg-only: put them on PATH
+          # for this and later steps (CM_ENV persists across steps).
+          keg_path="$(brew --prefix gettext)/bin:$(brew --prefix libtool)/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin"
+          export PATH="$keg_path:$PATH"
+          echo "PATH=$keg_path:$PATH" >> "$CM_ENV"
+          # Python modules KosmicKrisp checks for (mako, packaging, yaml)
+          # plus Meson, in the venv the dependency scripts prefer.
           python3 --version
+          python3 -m venv .build/gpu-tools-venv
+          .build/gpu-tools-venv/bin/pip install --quiet meson mako pyyaml packaging
+          export UML_MESA_PYTHON="$PWD/.build/gpu-tools-venv/bin/python"
+          echo "UML_MESA_PYTHON=$UML_MESA_PYTHON" >> "$CM_ENV"
+          # Apple GPU build needs Xcode's Metal Toolchain component.
+          xcodebuild -downloadComponent MetalToolchain || \
+            echo "MetalToolchain download skipped/failed (may already be installed)"
+          for tool in cmake ninja meson pkg-config gmake autoreconf \
+              bison flex rsync git python3 xcrun otool plutil \
+              install_name_tool gperf groff glibtoolize msgfmt; do
+            command -v "$tool" || { echo "MISSING TOOL: $tool"; exit 1; }
+          done
+          "$UML_MESA_PYTHON" -c 'import mako, packaging, yaml; print("python modules ok")'
+          meson --version
+          cmake --version | head -1
           sysctl -n hw.ncpu hw.memsize
       - name: Prepare and build iOS dependencies (network step)
         script: |
