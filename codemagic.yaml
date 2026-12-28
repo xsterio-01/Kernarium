@@ -25,6 +25,7 @@ workflows:
       # groff; xcrun/otool/plutil/install_name_tool come with Xcode.
       - name: Install build tools and show versions
         script: |
+          set -e
           df -h /
           xcodebuild -version
           brew install cmake ninja meson pkg-config autoconf automake \
@@ -53,14 +54,37 @@ workflows:
           meson --version
           cmake --version | head -1
           sysctl -n hw.ncpu hw.memsize
-      - name: Prepare and build iOS dependencies (network step)
+      # Build 2 (2026-12-29) failed at Package step: libepoxy.a missing
+      # from the Apple GPU prefix, although build-apple-gpu.sh ran in a
+      # combined step before build-ios-network.sh. A multi-command
+      # Codemagic script without set -e reports only the LAST command's
+      # exit code, so an earlier failure was masked and the step stayed
+      # green. Each dependency command is now its own step, every
+      # multi-command script starts with set -e, and the prefixes the
+      # CMake preset kernarium-ios-device-android imports (Apple GPU
+      # prefix incl. lib/libepoxy.a, ios-network prefix) are verified
+      # explicitly before packaging.
+      - name: Prepare dependency sources
         script: |
+          set -e
           dependencies/prepare.sh --product apple-gpu-vulkan-experiment
           dependencies/prepare.sh --product ios-network
-          dependencies/build-apple-gpu.sh --platform ios
-          dependencies/build-ios-network.sh --platform ios
+      - name: Build Apple GPU dependencies (Mesa, libepoxy, virglrenderer)
+        script: dependencies/build-apple-gpu.sh --platform ios
+      - name: Build iOS network dependencies
+        script: dependencies/build-ios-network.sh --platform ios
+      - name: Verify dependency prefixes
+        script: |
+          set -e
+          gpu=.build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64
+          test -f "$gpu/lib/libepoxy.a"
+          ls "$gpu/lib" "$gpu/Frameworks"
+          dependencies/build-apple-gpu.sh --platform ios --verify-only
+          dependencies/build-ios-network.sh --platform ios --verify-only
+          ls .build/dependencies/ios-device-arm64/network/lib
       - name: Download accepted prebuilt artifacts (upstream release andarium-1.4)
         script: |
+          set -e
           mkdir -p .build/kernel/artifacts /tmp/prebuilt
           cd /tmp/prebuilt
           base=https://github.com/imxieyi/Kernarium/releases/download/andarium-1.4
@@ -74,6 +98,7 @@ workflows:
           df -h /
       - name: Install accepted Android release
         script: |
+          set -e
           android/lineage-24/tools/install-release.py \
             --source /tmp/prebuilt/lineage24-mainline6.18-4k-20261224-los24-r44 \
             --aot-artifact /tmp/prebuilt/lineage24-mainline6.18-4k-20261224-los24-r44-aot
@@ -83,6 +108,7 @@ workflows:
         script: Andarium/scripts/stage-system-image.py
       - name: Build app (unsigned, sideload re-signs it)
         script: |
+          set -e
           xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium \
             -configuration Release \
             -destination 'generic/platform=iOS' \
@@ -91,6 +117,7 @@ workflows:
             build
       - name: Package IPA with entitlements
         script: |
+          set -e
           app=$(find .build/derived -name "*.app" -path "*Release-iphoneos*" | head -1)
           echo "APP=$app"
           test -n "$app"
