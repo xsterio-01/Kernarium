@@ -5,6 +5,10 @@ name: Build APK Player IPA
 
 on:
   workflow_dispatch:
+  schedule:
+    # Watchdog: every 30 min, re-run the build if GitHub never gave it a
+    # runner (arm64 Mac capacity shortage, Dec 2026). Max 4 attempts.
+    - cron: "*/30 * * * *"
   push:
     branches: [main]
     paths-ignore:
@@ -12,14 +16,47 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
-  group: apk-player-${{ github.ref }}
+  group: apk-player-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  watchdog:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run build if it never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-ipa.yml/runs?per_page=5" \
+            --jq '[.workflow_runs[] | select(.event != "schedule")] | first')
+          [ -n "$run" ] && [ "$run" != "null" ] || exit 0
+          id=$(echo "$run" | jq -r .id); attempt=$(echo "$run" | jq -r .run_attempt)
+          status=$(echo "$run" | jq -r .status); concl=$(echo "$run" | jq -r .conclusion)
+          echo "run=$id attempt=$attempt status=$status conclusion=$concl"
+          [ "$status" = "completed" ] || exit 0
+          [ "$attempt" -lt 4 ] || { echo "attempt limit reached"; exit 0; }
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --jq '.jobs[0].id')
+          ann=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '[.[].message] | join(" ")')
+          echo "annotations: $ann"
+          case "$ann" in
+            *"not acquired by Runner"*)
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/rerun-failed-jobs"
+              echo "re-run requested" ;;
+            *) echo "not a runner-capacity failure; leaving it" ;;
+          esac
+
   build:
-    # Xcode 27 exists ONLY on this runner label (macos-26 stops at Xcode 26.6).
+    if: github.event_name != 'schedule'
+    # Xcode 27 exists ONLY on this runner label (macos-26 stops at Xcode 26.6,
+# macos-15 at 26.3; Intel labels have no Xcode 27 at all). Project is
+# project.xcproj (Xcode 27 only) and code uses iOS 27 APIs, so no downgrade.
+# Run #1 (2026-12-28) never got a runner: GitHub arm64 Mac capacity shortage
+# cancels queued jobs after ~15 min. Retry is the fix; watchdog above does it.
     # Public repo = free. Standard runner: M1, 3 cores, 7 GB RAM, ~14 GB disk.
     runs-on: xcode-27
     timeout-minutes: 350
