@@ -1,0 +1,75 @@
+# APK Player - Milestone 0 build (fork of Andarium/Kernarium, GPL-2.0-or-later)
+# Codemagic version of .github/workflows/build-ipa.yml (GitHub xcode-27
+# runners never acquired Dec 2026). Same steps, unsigned Release IPA.
+# Manual trigger only (no triggering section) so free minutes are not
+# burned by every push: Codemagic UI -> Start new build.
+workflows:
+  apk-player-ipa:
+    name: Build APK Player IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 27.2
+      vars:
+        CMAKE_BUILD_PARALLEL_LEVEL: "8"
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/.build/dependencies
+    scripts:
+      - name: Show versions and disk
+        script: |
+          df -h /
+          xcodebuild -version
+          cmake --version || brew install cmake ninja
+          ninja --version || brew install ninja
+          python3 --version
+          sysctl -n hw.ncpu hw.memsize
+      - name: Prepare and build iOS dependencies (network step)
+        script: |
+          dependencies/prepare.sh --product apple-gpu-vulkan-experiment
+          dependencies/prepare.sh --product ios-network
+          dependencies/build-apple-gpu.sh --platform ios
+          dependencies/build-ios-network.sh --platform ios
+      - name: Download accepted prebuilt artifacts (upstream release andarium-1.4)
+        script: |
+          mkdir -p .build/kernel/artifacts /tmp/prebuilt
+          cd /tmp/prebuilt
+          base=https://github.com/imxieyi/Kernarium/releases/download/andarium-1.4
+          curl -fL -o kernel.tar.gz "$base/android-6.18-arm64-4k-20261223-kcrc3-android-arm64.tar.gz"
+          curl -fL -o system.tar.gz "$base/lineage24-mainline6.18-4k-20261224-los24-r44.tar.gz"
+          curl -fL -o aot.tar.gz "$base/lineage24-mainline6.18-4k-20261224-los24-r44-aot.tar.gz"
+          tar -xzf kernel.tar.gz -C "$CM_BUILD_DIR/.build/kernel/artifacts"
+          tar -xzf system.tar.gz
+          tar -xzf aot.tar.gz
+          ls -la
+          df -h /
+      - name: Install accepted Android release
+        script: |
+          android/lineage-24/tools/install-release.py \
+            --source /tmp/prebuilt/lineage24-mainline6.18-4k-20261224-los24-r44 \
+            --aot-artifact /tmp/prebuilt/lineage24-mainline6.18-4k-20261224-los24-r44-aot
+      - name: Package Android runtime frameworks (compiles C++ runtime)
+        script: Kernarium/scripts/package-ios-frameworks.sh --runtimes android
+      - name: Stage system image
+        script: Andarium/scripts/stage-system-image.py
+      - name: Build app (unsigned, sideload re-signs it)
+        script: |
+          xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build/derived \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Package IPA with entitlements
+        script: |
+          app=$(find .build/derived -name "*.app" -path "*Release-iphoneos*" | head -1)
+          echo "APP=$app"
+          test -n "$app"
+          codesign --force --sign - \
+            --entitlements Andarium/Config/Andarium.entitlements "$app" || true
+          mkdir -p /tmp/Payload
+          cp -R "$app" /tmp/Payload/
+          cd /tmp && zip -q -0 -r "$CM_BUILD_DIR/APK-Player.ipa" Payload
+          ls -lh "$CM_BUILD_DIR/APK-Player.ipa"
+    artifacts:
+      - APK-Player.ipa
