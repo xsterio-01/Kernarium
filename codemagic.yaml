@@ -30,9 +30,9 @@ workflows:
           xcodebuild -version
           brew install cmake ninja meson pkg-config autoconf automake \
             libtool gettext gperf groff make bison flex
-          # gettext/libtool/bison/flex are keg-only: put them on PATH
-          # for this and later steps (CM_ENV persists across steps).
-          keg_path="$(brew --prefix gettext)/bin:$(brew --prefix libtool)/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin"
+          # gettext/libtool/bison/flex/make/groff are keg-only: put them
+          # on PATH for this and later steps (CM_ENV persists).
+          keg_path="$(brew --prefix gettext)/bin:$(brew --prefix libtool)/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix make)/bin:$(brew --prefix groff)/bin"
           export PATH="$keg_path:$PATH"
           echo "PATH=$keg_path:$PATH" >> "$CM_ENV"
           # Python modules KosmicKrisp checks for (mako, packaging, yaml)
@@ -40,6 +40,23 @@ workflows:
           python3 --version
           python3 -m venv .build/gpu-tools-venv
           .build/gpu-tools-venv/bin/pip install --quiet meson mako pyyaml packaging
+          # Build 3 (2026-12-29) failed in Mesa glcpp-parse.y with the
+          # system /usr/bin/bison 2.3 ("syntax error, unexpected
+          # identifier STRING"), although brew bison 3 was on PATH:
+          # build-apple-gpu.sh runs Meson with a sanitized PATH
+          # (python/meson/ninja dirs + /usr/bin:/bin:/usr/sbin:/sbin),
+          # so Meson never saw the keg bison, and because find_tool
+          # had found bison 3 the script skipped its bison-2 grammar
+          # shim. Symlink bison/flex/pkg-config into the venv bin --
+          # the one directory that sanitized PATH always contains
+          # (dirname of meson and of the Mesa python).
+          ln -sf "$(brew --prefix bison)/bin/bison" .build/gpu-tools-venv/bin/bison
+          ln -sf "$(brew --prefix flex)/bin/flex" .build/gpu-tools-venv/bin/flex
+          ln -sf "$(brew --prefix)/bin/pkg-config" .build/gpu-tools-venv/bin/pkg-config
+          .build/gpu-tools-venv/bin/bison --version | head -1
+          .build/gpu-tools-venv/bin/bison --version | head -1 | grep -Eq 'GNU Bison\) [3-9]\.' || {
+            echo "venv bison is not GNU Bison 3+"; exit 1; }
+          .build/gpu-tools-venv/bin/flex --version
           export UML_MESA_PYTHON="$PWD/.build/gpu-tools-venv/bin/python"
           echo "UML_MESA_PYTHON=$UML_MESA_PYTHON" >> "$CM_ENV"
           # Apple GPU build needs Xcode's Metal Toolchain component.
@@ -53,6 +70,9 @@ workflows:
           "$UML_MESA_PYTHON" -c 'import mako, packaging, yaml; print("python modules ok")'
           meson --version
           cmake --version | head -1
+          bison --version | head -1
+          flex --version
+          gmake --version | head -1
           sysctl -n hw.ncpu hw.memsize
       # Build 2 (2026-12-29) failed at Package step: libepoxy.a missing
       # from the Apple GPU prefix, although build-apple-gpu.sh ran in a
@@ -70,9 +90,23 @@ workflows:
           dependencies/prepare.sh --product apple-gpu-vulkan-experiment
           dependencies/prepare.sh --product ios-network
       - name: Build Apple GPU dependencies (Mesa, libepoxy, virglrenderer)
-        script: dependencies/build-apple-gpu.sh --platform ios
+        script: |
+          set -e
+          # Fail fast if bison resolution regresses to the system 2.3
+          # (see build 3 note in the tools step).
+          command -v bison
+          bison --version | head -1
+          case "$(command -v bison)" in
+            /usr/bin/bison) echo "system bison resolved, keg PATH lost"; exit 1 ;;
+          esac
+          .build/gpu-tools-venv/bin/bison --version | head -1
+          dependencies/build-apple-gpu.sh --platform ios
       - name: Build iOS network dependencies
-        script: dependencies/build-ios-network.sh --platform ios
+        script: |
+          set -e
+          command -v gmake autoreconf
+          gmake --version | head -1
+          dependencies/build-ios-network.sh --platform ios
       - name: Verify dependency prefixes
         script: |
           set -e
