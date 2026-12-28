@@ -52,7 +52,7 @@ struct HomeView: View {
             // The control under the JIT status comes and goes with the wait:
             // the rows below it slide instead of jumping.
             .animation(reduceMotion ? nil : .default, value: model.jitTurnOnOffered)
-            .navigationTitle("Andarium")
+            .navigationTitle("APK Player")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     #if FEEDBACK_MAIL

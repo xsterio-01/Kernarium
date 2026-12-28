@@ -62,7 +62,7 @@ APP_BUILD_NUMBER = 27
 // compiled icon's assets go in, not every app icon asset of the target. DuskJade
 // (Shared/DuskJade.icon) is the icon but AltStore's, DuskEmber
 // (Shared/DuskEmber.icon).
-APP_ICON_NAME = DuskJade
+APP_ICON_NAME = DuskEmber
 APP_ICON_ABSENT_DuskJade = DuskEmber.icon
 APP_ICON_ABSENT_DuskEmber = DuskJade.icon
 ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO
